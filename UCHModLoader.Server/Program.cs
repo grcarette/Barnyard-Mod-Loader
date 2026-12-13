@@ -36,6 +36,13 @@ var publicBaseUrl = (app.Configuration["PublicBaseUrl"] ?? "http://localhost:517
 }
 
 // Strict Authorization-header parsing: exactly "Bearer <token>" or nothing.
+// One kind of mod: CompUCH framework mods, or regular BepInEx mods. Mods uploaded before the
+// CompUch field existed don't have it, and {CompUch: false} wouldn't match them: regular means
+// "not true".
+static FilterDefinition<ModDoc> OfKind(bool compUch) => compUch
+    ? Builders<ModDoc>.Filter.Eq(m => m.CompUch, true)
+    : Builders<ModDoc>.Filter.Ne(m => m.CompUch, true);
+
 static string? BearerToken(HttpRequest request)
 {
     var header = request.Headers.Authorization.ToString();
@@ -78,7 +85,7 @@ app.MapGet("/api/index", async (HttpRequest request, IConfiguration config, Mong
     // the CompUCH client's framework mods (?client=compuch), which load only there.
     var forCompUch = string.Equals(request.Query["client"].ToString(), "compuch",
         StringComparison.OrdinalIgnoreCase);
-    var allMods = await db.Mods.Find(m => !m.Hidden && m.CompUch == forCompUch).ToListAsync();
+    var allMods = await db.Mods.Find(Builders<ModDoc>.Filter.Where(m => !m.Hidden) & OfKind(forCompUch)).ToListAsync();
     var mods = allMods.Where(m =>
         !m.IsPrivate ||
         isAdmin ||
@@ -184,7 +191,7 @@ app.MapPost("/api/packs", async (HttpRequest request, IConfiguration config, Mon
 
     foreach (var modId in modIds)
     {
-        var exists = await db.Mods.Find(m => m.ModId == modId && !m.CompUch).AnyAsync();
+        var exists = await db.Mods.Find(Builders<ModDoc>.Filter.Where(m => m.ModId == modId) & OfKind(false)).AnyAsync();
         if (!exists) return Results.BadRequest($"Mod '{modId}' does not exist (or is a CompUCH mod).");
     }
 
@@ -1064,7 +1071,7 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
     // on players' machines. CompUCH mods install into the client's own folder
     // (BepInEx\plugins\mods), so each kind is checked against its own.
     var folderName = ModNaming.ToFolderName(displayName, plugin.Guid);
-    var allMods = await db.Mods.Find(m => m.CompUch == plugin.CompUch).ToListAsync();
+    var allMods = await db.Mods.Find(OfKind(plugin.CompUch)).ToListAsync();
     var collision = allMods.FirstOrDefault(m =>
         m.ModId != plugin.Guid &&
         string.Equals(ModNaming.ToFolderName(m.Name, m.ModId), folderName,
@@ -1090,7 +1097,7 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
     {
         if (string.Equals(depId, plugin.Guid, StringComparison.OrdinalIgnoreCase))
             return Results.BadRequest("A mod cannot depend on itself.");
-        var depExists = await db.Mods.Find(m => m.ModId == depId && m.CompUch == plugin.CompUch).AnyAsync();
+        var depExists = await db.Mods.Find(Builders<ModDoc>.Filter.Where(m => m.ModId == depId) & OfKind(plugin.CompUch)).AnyAsync();
         if (!depExists) return Results.BadRequest(plugin.CompUch
             ? $"Dependency '{depId}' is not a CompUCH mod in the database (CompUCH itself needs no entry)."
             : $"Dependency '{depId}' does not exist in the database.");
