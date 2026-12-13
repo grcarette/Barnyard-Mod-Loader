@@ -310,11 +310,18 @@ public sealed class InstallManager : IInstallManager
             _installed.SelectMany(m => m.RelativeFiles), StringComparer.OrdinalIgnoreCase);
         var adopted = 0;
 
+        // plugins\mods is the CompUCH client's: it installs and updates its framework mods
+        // there itself. Adopting one would rename that whole folder (the top folder under
+        // plugins), moving every CompUCH mod with it.
+        var compUchMods = Path.GetFullPath(Path.Combine(pluginsDir, "mods"))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
         // Snapshot first: adoption renames folders while we iterate.
         var dllPaths = Directory.EnumerateFiles(pluginsDir, "*.dll", SearchOption.AllDirectories).ToList();
         foreach (var dllPath in dllPaths)
         {
             if (!File.Exists(dllPath)) continue; // moved by an earlier adoption
+            if (Path.GetFullPath(dllPath).StartsWith(compUchMods, StringComparison.OrdinalIgnoreCase)) continue;
             var relative = Path.GetRelativePath(game.GameDirectory, dllPath);
             if (trackedFiles.Contains(relative)) continue;
 
