@@ -74,7 +74,11 @@ app.MapGet("/api/index", async (HttpRequest request, IConfiguration config, Mong
     var admins = config.GetSection("Admin:DiscordIds").Get<string[]>() ?? Array.Empty<string>();
     var isAdmin = user is not null && admins.Contains(user.DiscordId);
 
-    var allMods = await db.Mods.Find(m => !m.Hidden).ToListAsync();
+    // Two catalogs: the Barnyard app's regular BepInEx mods (the default), and
+    // the CompUCH client's framework mods (?client=compuch), which load only there.
+    var forCompUch = string.Equals(request.Query["client"].ToString(), "compuch",
+        StringComparison.OrdinalIgnoreCase);
+    var allMods = await db.Mods.Find(m => !m.Hidden && m.CompUch == forCompUch).ToListAsync();
     var mods = allMods.Where(m =>
         !m.IsPrivate ||
         isAdmin ||
@@ -116,6 +120,7 @@ app.MapGet("/api/index", async (HttpRequest request, IConfiguration config, Mong
             upvotes = x.Mod.UpvoterDiscordIds.Count,
             tags = x.Mod.Tags,
             conflicts = x.Mod.Conflicts,
+            compuch = x.Mod.CompUch,
             versions = x.Versions.Select(v => new
             {
                 version = v.Version,
@@ -179,8 +184,8 @@ app.MapPost("/api/packs", async (HttpRequest request, IConfiguration config, Mon
 
     foreach (var modId in modIds)
     {
-        var exists = await db.Mods.Find(m => m.ModId == modId).AnyAsync();
-        if (!exists) return Results.BadRequest($"Mod '{modId}' does not exist.");
+        var exists = await db.Mods.Find(m => m.ModId == modId && !m.CompUch).AnyAsync();
+        if (!exists) return Results.BadRequest($"Mod '{modId}' does not exist (or is a CompUCH mod).");
     }
 
     ObjectId? iconFileId = null;
@@ -1025,10 +1030,18 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
         return Results.BadRequest("No [BepInPlugin] attribute found. Is this a BepInEx plugin?");
     if (!Version.TryParse(plugin.Version, out _))
         return Results.BadRequest($"Plugin version '{plugin.Version}' is not a valid version number (e.g. 1.0.0).");
+    if (string.Equals(plugin.Guid, "com.barnyard.compuch", StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest("CompUCH itself ships with its client, not as a mod.");
 
     var existing = await db.Mods.Find(m => m.ModId == plugin.Guid).FirstOrDefaultAsync();
     if (existing is not null && existing.OwnerDiscordId != user.DiscordId && !callerIsAdmin)
         return Results.BadRequest("This mod ID is owned by another user.");
+    // A mod's kind is fixed at its first upload: a CompUCH build of a regular mod
+    // needs an id of its own, so Barnyard users never get one that can't load.
+    if (existing is not null && existing.CompUch != plugin.CompUch)
+        return Results.BadRequest(existing.CompUch
+            ? "This id is a CompUCH mod: upload a build whose plugin class has [CompUchMod]."
+            : "This id is a regular BepInEx mod: a CompUCH build needs a plugin id of its own.");
 
     // Resolve the display name: creator-provided for new mods (required); on
     // updates an omitted/empty name keeps the existing one.
@@ -1048,9 +1061,10 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
 
     // Names must be unique after folder sanitization: the loader installs mods
     // into folders named after the display name, so collisions would overlap
-    // on players' machines.
+    // on players' machines. CompUCH mods install into the client's own folder
+    // (BepInEx\plugins\mods), so each kind is checked against its own.
     var folderName = ModNaming.ToFolderName(displayName, plugin.Guid);
-    var allMods = await db.Mods.Find(_ => true).ToListAsync();
+    var allMods = await db.Mods.Find(m => m.CompUch == plugin.CompUch).ToListAsync();
     var collision = allMods.FirstOrDefault(m =>
         m.ModId != plugin.Guid &&
         string.Equals(ModNaming.ToFolderName(m.Name, m.ModId), folderName,
@@ -1076,8 +1090,10 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
     {
         if (string.Equals(depId, plugin.Guid, StringComparison.OrdinalIgnoreCase))
             return Results.BadRequest("A mod cannot depend on itself.");
-        var depExists = await db.Mods.Find(m => m.ModId == depId).AnyAsync();
-        if (!depExists) return Results.BadRequest($"Dependency '{depId}' does not exist in the database.");
+        var depExists = await db.Mods.Find(m => m.ModId == depId && m.CompUch == plugin.CompUch).AnyAsync();
+        if (!depExists) return Results.BadRequest(plugin.CompUch
+            ? $"Dependency '{depId}' is not a CompUCH mod in the database (CompUCH itself needs no entry)."
+            : $"Dependency '{depId}' does not exist in the database.");
     }
 
     foreach (var conflictId in conflicts)
@@ -1164,6 +1180,7 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
             Tags = tags,
             Conflicts = conflicts,
             IsPrivate = isPrivateProvided ?? false,
+            CompUch = plugin.CompUch,
             Versions = { versionDoc },
         });
     }
@@ -1200,6 +1217,7 @@ app.MapPost("/api/mods/upload", async (HttpRequest request, IConfiguration confi
         sha256,
         updated = isUpdate,
         pending = !autoApproved,
+        compuch = plugin.CompUch,
     });
 });
 

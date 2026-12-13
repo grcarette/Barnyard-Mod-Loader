@@ -19,6 +19,10 @@ public sealed class ModDoc
 {
     [BsonId] public ObjectId Id { get; set; }
     public string ModId { get; set; } = "";          // BepInPlugin GUID, claimed by first uploader
+    // A CompUCH framework mod ([CompUchMod] on its plugin class), set at its first upload and
+    // fixed after: listed only to the CompUCH client (/api/index?client=compuch), never to the
+    // Barnyard app, since it loads only in the client.
+    public bool CompUch { get; set; }
     public string Name { get; set; } = "";
     public string Description { get; set; } = "";
     public string OwnerDiscordId { get; set; } = "";
